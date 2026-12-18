@@ -1,0 +1,74 @@
+{
+  "name": "@go-kid/dsh-voice-wake",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Always-listening local wake phrase for DSH: hands-free prompts into the current session.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "docs"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test:wake": "esbuild tests/wake.test.ts --bundle --platform=node --format=cjs --outfile=tests/wake.test.cjs --log-level=error && node --test tests/wake.test.cjs",
+    "test:integration": "node tests/integration.mjs",
+    "test": "npm run test:wake && npm run test:integration"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "pinyin-pro": "^3.27.0",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.7.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-experimental-client-ui-voice-input"
+      ]
+    }
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/go-kid/dsh-voice-wake.git"
+  },
+  "homepage": "https://github.com/go-kid/dsh-voice-wake#readme",
+  "bugs": {
+    "url": "https://github.com/go-kid/dsh-voice-wake/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "voice",
+    "wake-word",
+    "speech-to-text",
+    "typescript"
+  ],
+  "author": "go-kid contributors",
+  "engines": {
+    "node": ">=20"
+  }
+}

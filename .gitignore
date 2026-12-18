@@ -1,0 +1,8 @@
+node_modules/
+*.tsbuildinfo
+tests/wake.test.cjs
+tests/wake.cjs
+tests/harness.bundle.js
+tests/*.png
+Thumbs.db
+.DS_Store

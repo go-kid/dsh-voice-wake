@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Voice wake",
+    "description": "Listen for the local wake phrase 大肥鱼 inside DSH and send the following command to the current session."
+  }
+}

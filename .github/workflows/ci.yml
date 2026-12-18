@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: windows typecheck and tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: show test artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-wake-test-screenshots
+          path: tests/*.png
+          if-no-files-found: ignore
+          retention-days: 7
