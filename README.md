@@ -6,7 +6,7 @@
 
 **Always-on wake-word voice input for DeepSeek Harness, implemented as a native DSH TypeScript client plugin.**
 
-Say **“大肥鱼, …”** in your current conversation and DSH sends everything after the wake phrase. Say only **“大肥鱼”** and the next utterance is taken as the command within ten seconds. Audio is captured in the DSH window, transcribed by DSH's own local SenseVoice speech provider, and submitted through DSH's own session Remote. There is no localhost bridge, bearer token, child process or duplicate model.
+Say **“大肥鱼, …”** in your current conversation and DSH sends everything after the wake phrase. Say only **“大肥鱼”** and the next utterance is taken as the command within ten seconds. Audio is captured in the DSH window, transcribed by DSH's own local SenseVoice speech provider, and submitted through DSH's own session Remote. The core path needs no localhost bridge, bearer token, child process or duplicate model; an optional one-way beacon can feed Strip Pulse's existing bridge.
 
 ![The voice-wake control in the DSH composer dock](docs/screenshots/real-dsh-listening.png)
 
@@ -19,9 +19,11 @@ Say **“大肥鱼, …”** in your current conversation and DSH sends everythi
 - After a command is accepted, listening continues; repeated voice turns work without re-arming the button.
 - Continuously shows what was heard, what was sent, and any microphone/transcription/submission error.
 - Stopping the plugin releases the MediaStream, AudioContext, ScriptProcessorNode, timers and pending requests.
-- No extra network endpoint or credentials: it calls the DSH speech and session Remotes directly.
+- No new server or credentials: speech and session use DSH's Remotes directly. An optional tiny state beacon (state + normalized level, no audio) feeds Strip Pulse's top-right listening bubble and wake-only neon voiceprint.
 
 ## Requirements
+
+- Optional: [Strip Pulse](https://github.com/go-kid/strip-pulse) 0.5+ with its DSH bridge 0.2.0+ for the visual sync described under [Strip Pulse visuals](#strip-pulse-visuals). Without it the plugin works normally.
 
 - **DeepSeek Harness Desktop 0.3.0-rc.4**, tested on Windows 11. Newer versions may work; the Client APIs used here are still experimental.
 - DSH's official **Voice Input** bundle installed and enabled, with the local **sensevoice-local** provider prepared (on Voice Input's details page, use its **下载并准备** / download-and-prepare flow on first use). This plugin calls the provider; it does not prepare or bundle the model.
@@ -56,10 +58,14 @@ The target is the session whose composer button was clicked. It stays fixed whil
 - `ctx.remote.session.prompt({ requestId, sessionId, mode: 'queue', content: [{ type: 'text', text }], clientTimeZone }, signal)` submits the command. “queue” does not interrupt an active turn.
 - No audio leaves this machine: the provider is explicitly pinned to `sensevoice-local`; no cloud provider fallback is made by this plugin.
 
+### Strip Pulse visuals
+
+While listening, the client also beacons a tiny state snapshot to Strip Pulse's existing loopback bridge (`POST http://127.0.0.1:47320/client/voice-wake`): `state` is `idle`, `listening` or `awake`, `level` is normalized microphone RMS (0..1), and `awakeUntil` is the visual hold deadline. It sends at most ~10 Hz while the listener is active, and silently retries every 15 seconds if Strip Pulse's bridge is absent. No speech, transcript, command or raw audio is included. `awake` is set only after the wake phrase matches (3 s for an immediate command; the full 10 s command window when waiting; during sending; and 1.8 s after a successful send) — merely listening sends no glow state. Strip Pulse expires the state after 3 seconds of silence.
+
 ## Verification
 
 - `npm run typecheck` and `npm run build` pass.
-- `npm test` runs pinyin wake tests and a headless Chrome harness. The harness runs the real built `client.js` with real React, Web Audio and a fake microphone playing a TTS WAV; DSH's two Remotes are mocked. It verifies the 16 kHz mono PCM16 request shape, one-shot and two-step commands, `sessionId`/`mode`, `requestId`, and resource release after stop. The suite also checks the start-vs-finish boundary of the 10-second window and the error state (host error token, no healthy dot, one live region, no overriding aria-label).
+- `npm test` runs pinyin wake tests and a headless Chrome harness. The harness runs the real built `client.js` with real React, Web Audio and a fake microphone playing a TTS WAV; DSH's two Remotes are mocked. It verifies the 16 kHz mono PCM16 request shape, one-shot and two-step commands, `sessionId`/`mode`, `requestId`, and resource release after stop. The suite also checks the start-vs-finish boundary of the 10-second window and the error state (host error token, no healthy dot, one live region, no overriding aria-label). The harness stubs the optional bridge fetch and asserts the `listening → awake → listening → idle` state stream, non-zero levels and final idle after stop; the real bridge-to-Strip-Pulse UI was validated against live 47320 heartbeats (see docs/VERIFICATION.md).
 - The plugin was also exercised in a real DSH Desktop window on Windows 11: the button, “正在监听”, a real SenseVoice transcript (“大肥鱼收到请继续。”), and the accepted `user/message` containing only “收到请继续。” were observed. A second `user/message` verified that listening continued after the first send.
 - See [docs/VERIFICATION.md](docs/VERIFICATION.md) for details and screenshots.
 

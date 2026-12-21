@@ -56,6 +56,20 @@ try {
     ],
   })
   const context = await browser.newContext({ permissions: ['microphone'] })
+  // Keep tests isolated from any real Strip Pulse bridge on port 47320 and record
+  // the optional voice-wake state stream so its shape/timing can be asserted.
+  await context.addInitScript(() => {
+    window.__wakePosts = []
+    const originalFetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input?.url ?? String(input)
+      if (url === 'http://127.0.0.1:47320/client/voice-wake') {
+        try { window.__wakePosts.push(JSON.parse(String(init?.body ?? '{}'))) } catch {}
+        return new Response('{"ok":true}', { status: 202, headers: { 'content-type': 'application/json' } })
+      }
+      return originalFetch(input, init)
+    }
+  })
   const page = await context.newPage()
   page.on('console', (message) => console.log('[page:' + message.type() + ']', message.text()))
   page.on('pageerror', (error) => console.log('[pageerror]', error.message))
@@ -68,9 +82,10 @@ try {
     const phase = window.__wakeTest.controller.getSnapshot().phase
     return phase === 'listening' || phase === 'error'
   }, null, { timeout: 20000 })
-  const afterStart = await page.evaluate(() => ({ state: window.__wakeTest.controller.getSnapshot(), errors: window.__wakeTest.errors }))
+  const afterStart = await page.evaluate(() => ({ state: window.__wakeTest.controller.getSnapshot(), errors: window.__wakeTest.errors, wakePosts: window.__wakePosts.slice(-2) }))
   console.log('after start:', JSON.stringify(afterStart))
   if (afterStart.state.phase === 'error') throw new Error('plugin entered error state: ' + JSON.stringify(afterStart.state))
+  if (!afterStart.wakePosts.some((post) => post.state === 'listening')) throw new Error('listening wake state was not published to the Strip Pulse bridge')
   await page.waitForFunction(() => window.__wakeTest.prompts.length >= 1 || window.__wakeTest.controller.getSnapshot().phase === 'error', null, { timeout: 30000 })
   const result = await page.evaluate(() => ({
     prompts: window.__wakeTest.prompts,
@@ -88,6 +103,12 @@ try {
   const text = prompt.content?.[0]?.text
   if (text !== '今天天气怎么样？') throw new Error('wrong command text: ' + JSON.stringify(text))
   if (!result.calls.some((call) => call.kind === 'transcribe' && call.providerId === 'sensevoice-local' && call.wav.sampleRate === 16000 && call.wav.channels === 1 && call.wav.bits === 16)) throw new Error('speech request did not contain canonical 16k mono PCM16')
+  await page.waitForFunction(() => window.__wakePosts.some((post) => post.state === 'awake'), null, { timeout: 5000 })
+  await page.waitForFunction(() => window.__wakePosts.some((post, index) => post.state === 'listening' && window.__wakePosts.slice(0, index).some((earlier) => earlier.state === 'awake')), null, { timeout: 5000 })
+  const wakeStream = await page.evaluate(() => ({ states: [...new Set(window.__wakePosts.map((post) => post.state))], maxLevel: Math.max(...window.__wakePosts.map((post) => post.level)), count: window.__wakePosts.length }))
+  console.log('wake-state stream:', JSON.stringify(wakeStream))
+  if (!wakeStream.states.includes('awake')) throw new Error('wake-state stream is missing the awake state: ' + JSON.stringify(wakeStream))
+  if (!(wakeStream.maxLevel > 0)) throw new Error('wake-state stream never carried microphone level')
   await page.getByText('已发送：今天天气怎么样？').waitFor({ timeout: 3000 })
   await page.screenshot({ path: path.join(dir, 'harness-after-send.png'), fullPage: true })
   await page.getByRole('button', { name: '停止语音唤醒' }).click()
@@ -102,6 +123,7 @@ try {
   }))
   console.log('after stop:', JSON.stringify(stopped))
   if (!stopped.streamReleased || !stopped.audioReleased || !stopped.processorReleased) throw new Error('stop did not release the microphone/audio resources')
+  await page.waitForFunction(() => window.__wakePosts.length > 0 && window.__wakePosts[window.__wakePosts.length - 1].state === 'idle', null, { timeout: 5000 })
   await page.screenshot({ path: path.join(dir, 'harness-stopped.png'), fullPage: true })
 
   // Second scenario: say only the wake word, then a separate command utterance.

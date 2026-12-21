@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 — 2026-12-21
+
+- Add an optional fail-soft wake-state beacon for Strip Pulse's existing loopback bridge: state `idle|listening|awake`, normalized microphone RMS level, and an awake visual deadline; about 10 Hz only while listening, 15-second retry backoff when the bridge is absent, no audio or text.
+- `awake` is published only after a wake-phrase match and kept through the 10-second follow-up window, during sending, and 1.8 seconds after success; mere listening stays in `listening`.
+- Extend the headless harness fetch stub to assert `listening → awake → listening → idle`, non-zero levels and final idle. Document the Strip Pulse 0.5 visual integration.
+
 ## 0.1.0 — 2026-12-19
 
 Initial public release.

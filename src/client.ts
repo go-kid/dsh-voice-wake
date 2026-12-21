@@ -22,6 +22,10 @@ const MAX_UTTERANCE_MS = 12000
 const AWAIT_COMMAND_MS = 10000
 const REQUEST_TIMEOUT_MS = 30000
 const MIN_ENTER_RMS = 0.015
+const WAKE_BRIDGE_URL = 'http://127.0.0.1:47320/client/voice-wake'
+const WAKE_BRIDGE_RETRY_MS = 15000
+const WAKE_AWAKE_AFTER_WAKE_MS = 3000
+const WAKE_SEND_LINGER_MS = 1800
 
 const zh = {
   start: '开启语音唤醒',
@@ -172,6 +176,12 @@ class WakeController {
   private awaitingUntil: number | null = null
   private awaitTimer: ReturnType<typeof setTimeout> | undefined
   private pendingAbort: AbortController | null = null
+  private lastLevel = 0
+  private awakeUntil = 0
+  private wakeTimer: ReturnType<typeof setInterval> | undefined
+  private wakePublishBusy = false
+  private wakePublishQueued = false
+  private wakeBridgeRetryAt = 0
 
   constructor(private readonly remote: any) {}
 
@@ -194,6 +204,55 @@ class WakeController {
     if (!changed) return
     this.snapshot = { ...this.snapshot, ...patch }
     for (const listener of [...this.listeners]) listener()
+    this.publishWake()
+  }
+
+  private wakeState(): { state: 'idle' | 'listening' | 'awake'; level: number; awakeUntil: number } {
+    const now = Date.now()
+    if (!ACTIVE.has(this.snapshot.phase)) return { state: 'idle', level: 0, awakeUntil: 0 }
+    const awake = this.awakeUntil > now || this.snapshot.phase === 'sending'
+    return {
+      state: awake ? 'awake' : 'listening',
+      level: this.lastLevel,
+      awakeUntil: awake && this.awakeUntil > now ? this.awakeUntil : 0,
+    }
+  }
+
+  private publishWake(): void {
+    if (Date.now() < this.wakeBridgeRetryAt) return
+    this.wakePublishQueued = true
+    if (this.wakePublishBusy) return
+    this.wakePublishBusy = true
+    void (async () => {
+      try {
+        while (this.wakePublishQueued) {
+          this.wakePublishQueued = false
+          const body = JSON.stringify(this.wakeState())
+          try {
+            const response = await fetch(WAKE_BRIDGE_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+            if (!response.ok) throw new Error('HTTP ' + response.status)
+            this.wakeBridgeRetryAt = 0
+          } catch (_error) {
+            // Strip Pulse/the bridge is optional. Retry at a low rate instead of logging network errors.
+            this.wakeBridgeRetryAt = Date.now() + WAKE_BRIDGE_RETRY_MS
+            break
+          }
+        }
+      } finally {
+        this.wakePublishBusy = false
+        if (this.wakePublishQueued) this.publishWake()
+      }
+    })()
+  }
+
+  private startWakePublisher(): void {
+    if (this.wakeTimer !== undefined) return
+    this.publishWake()
+    this.wakeTimer = setInterval(() => { this.publishWake() }, 100)
+  }
+
+  private stopWakePublisher(): void {
+    if (this.wakeTimer !== undefined) { clearInterval(this.wakeTimer); this.wakeTimer = undefined }
   }
 
   private resetCapture(): void {
@@ -211,6 +270,7 @@ class WakeController {
     this.noiseFloor = 0
     this.enterThreshold = 0.02
     this.exitThreshold = 0.012
+    this.lastLevel = 0
   }
 
   private clearAwaitTimer(): void {
@@ -235,8 +295,10 @@ class WakeController {
   }
 
   private teardownAudio(): void {
+    this.stopWakePublisher()
     this.clearAwaitTimer()
     this.awaitingUntil = null
+    this.awakeUntil = 0
     if (this.pendingAbort !== null) { this.pendingAbort.abort(); this.pendingAbort = null }
     if (this.processor !== null) { this.processor.onaudioprocess = null; try { this.processor.disconnect() } catch (_error) {}; this.processor = null }
     if (this.source !== null) { try { this.source.disconnect() } catch (_error) {}; this.source = null }
@@ -257,7 +319,10 @@ class WakeController {
     if (this.snapshot.phase !== 'idle' && this.snapshot.phase !== 'error') return
     const token = ++this.token
     this.targetSessionId = sessionId
+    this.awakeUntil = 0
+    this.lastLevel = 0
     this.update({ phase: 'starting', awaiting: false, heard: '', sent: '', errorKey: '', errorDetail: '' })
+    this.startWakePublisher()
     try {
       const devices = navigator.mediaDevices
       if (devices === undefined || typeof devices.getUserMedia !== 'function') {
@@ -315,6 +380,7 @@ class WakeController {
     this.token += 1
     this.teardownAudio()
     this.targetSessionId = null
+    this.update({ phase: 'idle', awaiting: false, heard: '', sent: '', errorKey: '', errorDetail: '' })
     this.listeners.clear()
   }
 
@@ -324,6 +390,8 @@ class WakeController {
     const blockMs = block.length / this.sampleRate * 1000
     let sq = 0
     for (let i = 0; i < block.length; i++) { const x = block[i]!; sq += x * x }
+    const rms = Math.sqrt(sq / block.length)
+    this.lastLevel = Math.min(1, rms * 8)
 
     if (phase === 'calibrating') {
       this.calSq += sq
@@ -341,7 +409,6 @@ class WakeController {
     }
     if (phase !== 'listening') return
 
-    const rms = Math.sqrt(sq / block.length)
     if (!this.inUtterance) {
       if (rms >= this.enterThreshold) this.loudBlocks += 1
       else this.loudBlocks = 0
@@ -436,10 +503,12 @@ class WakeController {
       if (matched !== null) {
         if (matched.remainder.length === 0) {
           this.awaitingUntil = Date.now() + AWAIT_COMMAND_MS
+          this.awakeUntil = this.awaitingUntil
           this.armAwaitTimer()
           this.update({ phase: 'listening', awaiting: true, heard: text, sent: '', errorKey: '', errorDetail: '' })
           return
         }
+        this.awakeUntil = Date.now() + WAKE_AWAKE_AFTER_WAKE_MS
         console.info('[voice-wake] matched; submitting:', matched.remainder)
         await this.sendCommand(matched.remainder, token, text)
         return
@@ -465,6 +534,7 @@ class WakeController {
 
   private async sendCommand(command: string, token: number, heardText: string): Promise<void> {
     if (this.targetSessionId === null) return
+    this.awakeUntil = Math.max(this.awakeUntil, Date.now() + WAKE_AWAKE_AFTER_WAKE_MS)
     this.clearAwaitTimer()
     this.awaitingUntil = null
     this.update({ phase: 'sending', awaiting: false, heard: heardText, sent: '', errorKey: '', errorDetail: '' })
@@ -488,9 +558,10 @@ class WakeController {
       if (token !== this.token) return
       if (result === null || result === undefined || result.ok !== true) {
         console.error('[voice-wake] session.prompt rejected:', result?.error ?? result)
-      this.update({ phase: 'listening', awaiting: false, errorKey: 'errorSend', errorDetail: String(result?.error?.message ?? 'unavailable') })
+        this.update({ phase: 'listening', awaiting: false, errorKey: 'errorSend', errorDetail: String(result?.error?.message ?? 'unavailable') })
         return
       }
+      this.awakeUntil = Math.max(this.awakeUntil, Date.now() + WAKE_SEND_LINGER_MS)
       this.update({ phase: 'listening', awaiting: false, heard: heardText, sent: command, errorKey: '', errorDetail: '' })
     } catch (error) {
       if (token !== this.token) return

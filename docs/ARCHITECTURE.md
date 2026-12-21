@@ -27,6 +27,8 @@ DSH renderer (Client plugin)
 
 The Host half (`index.js`) is intentionally empty; this is a Client capability. The Cordis bundle row only mounts the bundle. The Client module gets the DSH locale, slot, speech Remote and session Remote services through `inject` and `ctx.inject`.
 
+Optional visual telemetry leaves the client through a separate, fail-soft 10 Hz `fetch` POST to `http://127.0.0.1:47320/client/voice-wake` (Strip Pulse's existing bridge): `{state, level, awakeUntil}` only. If the bridge is missing or fails, retry backoff is 15 s and nothing in the wake flow is affected. `awake` is set for 3 s after a wake match, for the whole wake-only command window, while sending, and for 1.8 s after a successful send. Strip Pulse expires the value after 3 s without an update.
+
 ## Modules
 
 | File | Role |
@@ -54,10 +56,10 @@ The Host half (`index.js`) is intentionally empty; this is a Client capability. 
 
 - No audio, transcript or command is persisted by this plugin. `snapshot` holds only the last transcript / last sent command for the status line.
 - `providerId: 'sensevoice-local'` is explicit. There is no cloud fallback in this code.
-- No localhost HTTP server, token, Python, Go or TCP socket is created. `session.prompt` uses the normal DSH Client Remote and the owner Peer's existing authorization.
+- No new localhost HTTP server, token, child process or TCP listener is created. `session.prompt` uses the normal DSH Client Remote and the owner Peer's existing authorization. The optional visual beacon only POSTs state/level to Strip Pulse's existing loopback bridge; it does not send audio, transcript or command text.
 - The widget does not request mic permission at module load; capture starts only from the button click.
 
-## Intentional limits (0.1.0)
+## Intentional limits (0.2.0)
 
 - Fixed wake list `['大肥鱼']` and fixed provider.
 - Energy gating, not a neural VAD.
